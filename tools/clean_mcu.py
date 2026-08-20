@@ -20,6 +20,19 @@ def norm_ws(s):
     return re.sub(r"\s+", " ", s.replace("​", "")).strip()
 
 
+TH_LETTER = r"[\u0e01-\u0e4e]"
+
+
+def join_lines(s):
+    """泰文不用空格分词：换行若夹在泰文字母之间，直接粘合，否则算空格。
+
+    否则 `พระ\nสมณโคดม` 会被折成 `พระ สมณโคดม`（词中多出空格）。
+    """
+    s = s.replace("\u200b", "")
+    s = re.sub(r"(?<=" + TH_LETTER + r")[ \t]*\n[ \t]*(?=" + TH_LETTER + r")", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 # ── 脚注 ──────────────────────────────────────────────────────────────────
 NOTE_HEAD = re.compile(r"^([" + TH_DIGITS + r"]+)\s+(.*)$")
 
@@ -79,6 +92,34 @@ def strip_header(content, header):
     return "\n".join(lines[k:])
 
 
+SENT = "\u241f"   # 标题哨兵
+
+
+def mark_headings(body):
+    """居中小标题：缩进 >= 9、无 4 空格分词、短行 → 用哨兵包起来，稍后抽出。"""
+    out = []
+    for ln in body.splitlines():
+        s = ln.strip()
+        indent = len(ln) - len(ln.lstrip(" "))
+        if s and indent >= 9 and "    " not in s and len(s) < 70 and "[" not in s:
+            out.append(SENT + s + SENT)
+        else:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def pull_headings(text):
+    """从 item 文本抽出标题，返回 (正文, [[字符偏移, 标题], …])。"""
+    heads, buf, pos = [], [], 0
+    for i, part in enumerate(text.split(SENT)):
+        if i % 2:
+            heads.append([pos, part.strip()])
+        else:
+            buf.append(part)
+            pos += len(part)
+    return "".join(buf), heads
+
+
 def inline_notes(text, notes):
     """把注文插回引用位置，形如 词`注文`；未匹配到的注单独返回。"""
     used = set()
@@ -118,6 +159,7 @@ def build(db, volume, out):
     pages = []
     for page, items, header, footer, content in rows:
         body, spill = split_spill(strip_header(content, header))
+        body = mark_headings(body)
         notes = parse_notes(footer)
         if spill:
             prev = pages[-1]["notes"] if pages else []
@@ -146,7 +188,7 @@ def build(db, volume, out):
         for m in MARK.finditer(body):
             chunk = body[pos:m.start()]
             if cur is not None:
-                cur["text"] += " " + chunk
+                cur["text"] += "\n" + chunk
                 cur["pages"].append(pg["page"])
             elif chunk.strip():
                 report.append({"page": pg["page"], "issue": "text_before_first_item",
@@ -157,7 +199,7 @@ def build(db, volume, out):
             items.append(cur)
             pos = m.end()
         if cur is not None:
-            cur["text"] += " " + body[pos:]
+            cur["text"] += "\n" + body[pos:]
             if cur["pages"][-1] != pg["page"]:
                 cur["pages"].append(pg["page"])
 
@@ -178,7 +220,10 @@ def build(db, volume, out):
 
     with open(out, "w") as f:
         for it in items:
-            it["text"] = norm_ws(it["text"])
+            it["text"], it["headings"] = pull_headings(join_lines(it["text"]))
+            # 去掉句首孤立的脚注号残留（如 `๑ต่อมา`）
+            it["text"] = re.sub(r"^[" + TH_DIGITS + r"]+(?=" + TH_LETTER + r")", "",
+                                join_lines(it["text"]))
             it["pages"] = sorted(set(it["pages"]))
             f.write(json.dumps(it, ensure_ascii=False) + "\n")
     return items
