@@ -57,6 +57,34 @@ def diff_report(groups, want, max_blocks=12):
     return "\n".join(lines)
 
 
+def validate(task, groups):
+    """校验一个任务的对齐结果 → (记录列表, 错误说明)。错误说明为 None 即通过。"""
+    n_tot = sum(g.get("n", 1) for g in groups)
+    if n_tot != task["n_sent"]:
+        return None, f"句数不符：对齐覆盖 {n_tot} 句 vs 巴利 {task['n_sent']} 句"
+    if any(not g.get("text", "").strip() for g in groups):
+        return None, "有空译文"
+    joined = "".join(g["text"] for g in groups)
+    if flat(joined) != flat(task["thai"]):
+        return None, "译文与原文不一致——\n      " + diff_report(groups, task["thai"])
+
+    rows, k = [], 0
+    for g in groups:
+        n = g.get("n", 1)
+        seg = task["pali"][k:k + n]; k += n
+        if len({s["para"] for s in seg}) != 1:
+            return None, f"句组跨段：{[s['para'] for s in seg]}（一条译文不能跨段）"
+        rows.append({"book": task["pali"][0].get("book", 213), "para": seg[0]["para"],
+                     "word_start": seg[0]["ws"], "word_end": seg[-1]["we"],
+                     "pali": " ".join(s["text"] for s in seg),
+                     "text": g["text"].strip(),
+                     "src": {"table": "thai_mcu", "volume": 1,
+                             "mcu_items": task["mcu_items"]},
+                     "n_pali": len(seg), "conf": task["conf"]}
+                    | ({"note": g["note"]} if g.get("note") else {}))
+    return rows, None
+
+
 def main(a):
     tasks = {tuple(json.loads(l)["paras"]): json.loads(l) for l in open(a.tasks)}
     out, bad, done = [], [], set()
@@ -68,31 +96,7 @@ def main(a):
         if not t:
             bad.append((key, "任务不存在")); continue
 
-        groups = sp["align"]
-        n_tot = sum(g.get("n", 1) for g in groups)
-        if n_tot != t["n_sent"]:
-            bad.append((key, f"句数不符：对齐 {n_tot} 条覆盖 vs 巴利 {t['n_sent']} 句")); continue
-        if any(not g["text"].strip() for g in groups):
-            bad.append((key, "有空译文")); continue
-
-        joined = "".join(g["text"] for g in groups)
-        if flat(joined) != flat(t["thai"]):
-            bad.append((key, "译文与原文不一致——\n      " + diff_report(groups, t["thai"])))
-            continue
-
-        rows, k, err = [], 0, None
-        for g in groups:
-            seg = t["pali"][k:k + g.get("n", 1)]; k += g.get("n", 1)
-            if len({s["para"] for s in seg}) != 1:
-                err = f"句组跨段：{[s['para'] for s in seg]}"; break
-            rows.append({"book": t["pali"][0].get("book", 213), "para": seg[0]["para"],
-                         "word_start": seg[0]["ws"], "word_end": seg[-1]["we"],
-                         "pali": " ".join(s["text"] for s in seg),
-                         "text": g["text"].strip(),
-                         "src": {"table": "thai_mcu", "volume": 1,
-                                 "mcu_items": t["mcu_items"]},
-                         "n_pali": len(seg), "conf": t["conf"]}
-                        | ({"note": g["note"]} if g.get("note") else {}))
+        rows, err = validate(t, sp["align"])
         if err:
             bad.append((key, err)); continue
         out += rows

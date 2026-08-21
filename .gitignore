@@ -218,3 +218,5 @@ __marimo__/
 .streamlit/secrets.toml
 db/
 data/*.db
+
+# LLM 对齐的中间产物由守护进程增量写入，跑完再一次性入库
