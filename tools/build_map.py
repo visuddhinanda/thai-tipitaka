@@ -19,11 +19,6 @@ def main(align_p, mcu_p, out):
         if prev and nxt:
             x["para"], x["ws"], x["interp"] = prev["para"], prev["ws"], True
 
-    # 2. ข้อ 区间 = 本条起点 → 下一条起点（不含）
-    for i, x in enumerate(al):
-        nxt = next((al[j] for j in range(i + 1, len(al)) if al[j]["para"]), None)
-        x["para_end"] = (nxt["para"] if nxt else None)
-
     idx = {x["item"]: x for x in al}
 
     # 3. MCU item：{} 给 siam_item，缺失的从前一条继承（同 siam ข้อ 内多个 MCU ข้อ）
@@ -40,18 +35,26 @@ def main(align_p, mcu_p, out):
             hi = min([x for x in al if x["item"] > s and x["para"]],
                      key=lambda x: x["item"], default=None)
             if lo:
-                a = {"para": lo["para_end"] or lo["para"], "ws": 2,
-                     "para_end": hi["para"] if hi else None,
-                     "conf": 0.0, "interp": True}
+                a = {"para": lo["para"], "ws": 2, "conf": 0.0, "interp": True}
         row = {"volume": m["volume"], "mcu_item": m["mcu_item"], "siam_item": s,
                "mcu_pages": m["pages"]}
         if a and a["para"]:
-            row.update(para=a["para"], ws=a["ws"], para_end=a["para_end"],
-                       conf=a["conf"], interp=a.get("interp", False),
+            row.update(para=a["para"], ws=a["ws"], conf=a["conf"],
+                       interp=a.get("interp", False),
                        inherited=m["siam_item"] is None)
         else:
             row.update(para=None, conf=0.0)
         out_rows.append(row)
+
+    # 区间端点取「下一个**起点不同**的 MCU ข้อ」，而不是下一个 siam ข้อ：
+    # 相邻 MCU ข้อ 常共享同一个 siam ข้อ（起点相同），按 siam 取端点会让区间塌成空，
+    # 而 siam 版跳号的段落则会无人认领 → 段落覆盖出现空洞。
+    for i, r in enumerate(out_rows):
+        if not r["para"]:
+            continue
+        nxt = next((x["para"] for x in out_rows[i + 1:]
+                    if x["para"] and x["para"] > r["para"]), None)
+        r["para_end"] = nxt
 
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w") as f:
