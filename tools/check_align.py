@@ -17,22 +17,44 @@
   4. **顺序拼接后去空白 == 原泰译去空白**——一字不差，且顺序不得改变。
      不一致时报出首个分歧点的双侧上下文。
 """
-import argparse, json, os, re, sys
+import argparse, difflib, json, os, re, sys
 
 flat = lambda s: re.sub(r"\s+", "", s)
 
 
-def diff_report(got, want):
-    """定位首个分歧点，给出两侧上下文（供 LLM 定位修改）。"""
-    g, w = flat(got), flat(want)
-    i = 0
-    while i < min(len(g), len(w)) and g[i] == w[i]:
-        i += 1
-    lo = max(0, i - 30)
-    return (f"首个分歧在第 {i} 字（去空白计）\n"
-            f"      原文: …{want and w[lo:i]}【{w[i:i+30]}】…\n"
-            f"      对齐: …{g[lo:i]}【{g[i:i+30]}】…\n"
-            f"      长度: 原文 {len(w)} / 对齐 {len(g)}")
+# SequenceMatcher(None, 原文, 对齐)：delete = 原文有而对齐没有；insert = 对齐多出来的
+KIND = {"replace": "改写了原文", "delete": "漏掉原文", "insert": "对齐多出（原文没有）"}
+
+
+def diff_report(groups, want, max_blocks=12):
+    """用 difflib 逐字比对，列出全部差异块，供 LLM 据此修改。
+
+    差异定位到**第几条译文**，因为 LLM 是按条给文本的，报「第几字」不好用。
+    """
+    # 对齐侧的扁平坐标 → 条号
+    bounds, pos = [], 0
+    for i, g in enumerate(groups):
+        pos += len(flat(g["text"]))
+        bounds.append((pos, i + 1))
+
+    def which(k):
+        return next((n for end, n in bounds if k < end), len(groups))
+
+    got = "".join(flat(g["text"]) for g in groups)
+    w = flat(want)
+    sm = difflib.SequenceMatcher(None, w, got, autojunk=False)
+    ops = [o for o in sm.get_opcodes() if o[0] != "equal"]
+
+    lines = [f"共 {len(ops)} 处差异（原文 {len(w)} 字 / 对齐 {len(got)} 字），逐字比对："]
+    for tag, i1, i2, j1, j2 in ops[:max_blocks]:
+        ctx = w[max(0, i1 - 20):i1]
+        lines += [f"      · 第 {which(j1)} 条译文附近 — {KIND[tag]}",
+                  f"        上文  …{ctx}",
+                  f"        原文  【{w[i1:i2][:60]}】",
+                  f"        对齐  【{got[j1:j2][:60]}】"]
+    if len(ops) > max_blocks:
+        lines.append(f"      …另有 {len(ops) - max_blocks} 处差异未列出")
+    return "\n".join(lines)
 
 
 def main(a):
@@ -55,7 +77,7 @@ def main(a):
 
         joined = "".join(g["text"] for g in groups)
         if flat(joined) != flat(t["thai"]):
-            bad.append((key, "译文与原文不一致——\n      " + diff_report(joined, t["thai"])))
+            bad.append((key, "译文与原文不一致——\n      " + diff_report(groups, t["thai"])))
             continue
 
         rows, k, err = [], 0, None
