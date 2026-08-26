@@ -72,8 +72,11 @@ def validate(task, groups):
     for g in groups:
         n = g.get("n", 1)
         seg = task["pali"][k:k + n]; k += n
-        if len({s["para"] for s in seg}) != 1:
-            return None, f"句组跨段：{[s['para'] for s in seg]}（一条译文不能跨段）"
+        # 泰译用 ฯลฯ 跨段落省略时，一条译文会盖住好几段；而 wikipali 坐标不能跨段。
+        # 处理：译文归到**起始段**，其余段落记进 skipped_paras（那些段就是没有译文）。
+        skipped = sorted({s["para"] for s in seg} - {seg[0]["para"]})
+        if skipped:
+            seg = [s for s in seg if s["para"] == seg[0]["para"]]
         rows.append({"book": task["pali"][0].get("book", 213), "para": seg[0]["para"],
                      "word_start": seg[0]["ws"], "word_end": seg[-1]["we"],
                      "pali": " ".join(s["text"] for s in seg),
@@ -81,7 +84,8 @@ def validate(task, groups):
                      "src": {"table": "thai_mcu", "volume": 1,
                              "mcu_items": task["mcu_items"]},
                      "n_pali": len(seg), "conf": task["conf"]}
-                    | ({"note": g["note"]} if g.get("note") else {}))
+                    | ({"note": g["note"]} if g.get("note") else {})
+                    | ({"skipped_paras": skipped} if skipped else {}))
     return rows, None
 
 
