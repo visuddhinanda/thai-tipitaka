@@ -14,7 +14,10 @@ import argparse, json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_align import validate
 
-QUOTA = re.compile(r"rate.?limit|quota|429|overloaded|529|usage limit|resource_exhausted",
+# ⚠ claude CLI 撞周配额时输出的是「You've hit your weekly limit · resets …」，
+# 不含 rate limit / 429 字样——漏掉它会把整批任务当普通失败烧掉重试次数。
+QUOTA = re.compile(r"rate.?limit|quota|429|overloaded|529|resource_exhausted"
+                   r"|(usage|weekly|daily|hourly) limit|hit your limit|limit .{0,20}resets",
                    re.I)
 WAIT = 1800          # 撞配额等 30 分钟
 MAX_FIX = 3          # 纠错重试次数
@@ -64,6 +67,9 @@ def call_llm(prompt, model, timeout=900):
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0 or not r.stdout.strip():
         return out, bool(QUOTA.search(out))
+    # 撞配额时 CLI 也可能 rc=0、把提示当正文打印出来 → 同样按配额处理
+    if QUOTA.search(r.stdout) and "{" not in r.stdout:
+        return r.stdout, True
     return r.stdout, False
 
 
